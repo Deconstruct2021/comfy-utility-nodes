@@ -153,15 +153,35 @@ def temporary_path(root: Path) -> Path:
     return resolved / f"{os.getpid()}-{uuid.uuid4().hex}.partial"
 
 
+def ensure_directory(path: Path) -> None:
+    """Create a directory, retrying the Windows access-denied race."""
+
+    def attempt() -> None:
+        path.mkdir(parents=True, exist_ok=True)
+
+    retry_transient_io(attempt)
+
+
 @contextmanager
 def directory_lock(lock_dir: Path, *, timeout: float = 5.0, stale_after: float = 30.0):
-    """A mkdir lock that works on Windows, macOS, and Linux."""
+    """A mkdir lock that works on Windows, macOS, and Linux.
+
+    Windows can return access denied, not "already exists", when one thread
+    creates the lock directory while another is still deleting it.
+    """
     deadline = time.monotonic() + timeout
     while True:
+        held = False
         try:
             lock_dir.mkdir()
             break
         except FileExistsError:
+            held = True
+        except OSError as exc:
+            if not is_sharing_error(exc):
+                raise
+            held = True
+        if held:
             if _lock_is_stale(lock_dir, stale_after):
                 try:
                     lock_dir.rmdir()
@@ -254,6 +274,10 @@ def _lock_is_stale(lock_dir: Path, stale_after: float) -> bool:
         age = time.time() - lock_dir.stat().st_mtime
     except FileNotFoundError:
         return False
+    except OSError as exc:
+        if is_sharing_error(exc):
+            return False
+        raise
     return age > stale_after
 
 

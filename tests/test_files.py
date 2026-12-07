@@ -94,6 +94,24 @@ def test_temp_dir_follows_symlinked_output_folder(tmp_path: Path):
         temporary_path(root)
 
 
+def test_directory_lock_retries_access_denied(tmp_path: Path, monkeypatch):
+    lock = tmp_path / "held.lock"
+    real_mkdir = Path.mkdir
+    calls = {"count": 0}
+
+    def flaky(self, *args, **kwargs):
+        if self == lock and calls["count"] < 2:
+            calls["count"] += 1
+            raise PermissionError(13, "Access is denied")
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", flaky)
+    with directory_lock(lock, timeout=2):
+        assert lock.is_dir()
+    assert calls["count"] == 2
+    assert not lock.exists()
+
+
 def test_retry_transient_permission_error():
     calls = {"count": 0}
 

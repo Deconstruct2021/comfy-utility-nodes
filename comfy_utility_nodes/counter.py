@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 from comfy_utility_nodes.errors import UtilityNodeError
-from comfy_utility_nodes.files import directory_lock, resolve_under, retry_transient_io
+from comfy_utility_nodes.files import directory_lock, ensure_directory, resolve_under, retry_transient_io
 from comfy_utility_nodes.filenames import reject_unsafe_fragment, safe_relative_path, sanitize_component
 
 
@@ -53,7 +53,7 @@ def allocate_counter(
 
     relative = counter_relative(subfolder, name)
     path = resolve_under(root, relative)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_directory(path.parent)
     with directory_lock(path.with_name(path.name + ".lock")):
         stored = _read_value(path)
         if mode == "read":
