@@ -12,6 +12,8 @@ from comfy_utility_nodes.files import (
     plan_outputs,
     publish_new_file,
     resolve_under,
+    retry_transient_io,
+    temporary_path,
 )
 from comfy_utility_nodes.filenames import PathSafetyError
 
@@ -60,6 +62,51 @@ def test_symlink_cannot_escape_output(tmp_path: Path):
         pytest.skip("symlinks are not available")
     with pytest.raises(PathSafetyError):
         resolve_under(root, "link/frame.png")
+
+
+def test_file_symlink_cannot_escape(tmp_path: Path):
+    root = tmp_path / "output"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    target = outside / "frame.png"
+    target.write_bytes(b"no")
+    link = root / "frame.png"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    with pytest.raises(PathSafetyError):
+        resolve_under(root, "frame.png")
+
+
+def test_temp_dir_follows_symlinked_output_folder(tmp_path: Path):
+    root = tmp_path / "output"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    link = root / "comfy_utility_nodes"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    with pytest.raises(PathSafetyError):
+        temporary_path(root)
+
+
+def test_retry_transient_permission_error():
+    calls = {"count": 0}
+
+    def action():
+        calls["count"] += 1
+        if calls["count"] < 3:
+            raise PermissionError(13, "busy")
+        return "ok"
+
+    assert retry_transient_io(action, delay=0) == "ok"
+    assert calls["count"] == 3
+    with pytest.raises(FileNotFoundError):
+        retry_transient_io(lambda: (_ for _ in ()).throw(FileNotFoundError("missing")), delay=0)
 
 
 def test_publish_refuses_a_destination_outside_the_root(tmp_path: Path):

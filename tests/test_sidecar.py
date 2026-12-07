@@ -126,6 +126,21 @@ def test_csv_appends_quoted_rows_and_rejects_a_foreign_header(tmp_path: Path):
     assert not (tmp_path / "shot" / "frame_3.json").exists()
 
 
+def test_csv_prefixes_formula_cells(tmp_path: Path):
+    image = tmp_path / "shot"
+    image.mkdir()
+    (image / "frame.png").write_bytes(b"png")
+    record = _record(file="shot/frame.png", prompt="=cmd", negative="+plus", sampler="-sub", model="@name")
+    write_sidecars(tmp_path, [record], write_txt=False, csv_relative="logs/renders.csv", on_exists="fail", now=NOW)
+    with (tmp_path / "logs" / "renders.csv").open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.reader(handle))
+    assert rows[1][CSV_COLUMNS.index("prompt")] == "'=cmd"
+    assert rows[1][CSV_COLUMNS.index("negative")] == "'+plus"
+    assert rows[1][CSV_COLUMNS.index("sampler")] == "'-sub"
+    assert rows[1][CSV_COLUMNS.index("model")] == "'@name"
+    assert rows[0][0] == "timestamp"
+
+
 def test_type_checks():
     with pytest.raises(SidecarError):
         _record(seed=-1)

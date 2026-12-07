@@ -198,7 +198,7 @@ def append_csv(root: Path, csv_relative: str, records: list[dict]) -> str:
             if new_file:
                 writer.writerow(CSV_COLUMNS)
             for record in records:
-                writer.writerow([record[column] for column in CSV_COLUMNS])
+                writer.writerow([_csv_cell(record[column]) for column in CSV_COLUMNS])
             handle.flush()
     return relative
 
@@ -254,6 +254,14 @@ def _cfg(value) -> float:
     if not math.isfinite(number):
         raise SidecarError("cfg must be a finite number")
     return round(number, 6)
+
+
+def _csv_cell(value) -> str:
+    """Stop a spreadsheet treating a leading = + - or @ as a formula."""
+    text = "" if value is None else str(value)
+    if text.startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
 
 
 def _one_line(value: str) -> str:

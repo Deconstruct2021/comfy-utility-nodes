@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import time
 import uuid
 from contextlib import contextmanager
@@ -51,19 +52,24 @@ def default_output_directory() -> Path:
 
 
 def resolve_under(root: Path, relative: str) -> Path:
-    """Absolute path for a relative name, or an error if it escapes `root`."""
+    """Absolute path for a relative name, or an error if it escapes `root`.
+
+    Directories and symlinks are resolved so a link cannot leave the output
+    tree. A regular file is kept as parent-plus-name. Resolving that file on
+    Windows opens it, which races with ``os.replace`` and can disagree with
+    the parent about ``\\\\?\\`` or 8.3 prefixes.
+    """
     safe = safe_relative_path(relative)
-    root_resolved = root.resolve()
-    candidate = root_resolved.joinpath(*safe.split("/"))
-    # Resolve existing parents so a symlink cannot point outside the output tree.
-    candidate_resolved = candidate.resolve()
-    if not _is_within(root_resolved, candidate_resolved):
-        raise PathSafetyError("path escapes the output directory")
-    if len(str(candidate_resolved)) > _MAX_ABSOLUTE:
+    root_resolved = _normalize(retry_transient_io(lambda: root.resolve()))
+    current = root_resolved
+    parts = safe.split("/")
+    for part in parts:
+        current = _anchor(current / part, root_resolved)
+    if len(str(current)) > _MAX_ABSOLUTE:
         raise PathSafetyError(
             "resolved path is too long for a portable Windows save; shorten the template"
         )
-    return candidate_resolved
+    return current
 
 
 def plan_outputs(root: Path, relatives: list[str], policy: str) -> list[PlannedWrite]:
@@ -106,8 +112,8 @@ def plan_outputs(root: Path, relatives: list[str], policy: str) -> list[PlannedW
 
 def publish_new_file(root: Path, destination: Path, relative: str, write) -> None:
     """Write to a temp file, then link it into place. Existing files stay put."""
-    root_resolved = root.resolve()
-    parent = destination.parent.resolve()
+    root_resolved = _normalize(root.resolve())
+    parent = _normalize(destination.parent.resolve())
     if not _is_within(root_resolved, parent):
         raise PathSafetyError("refusing to create a folder outside the output directory")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -133,11 +139,18 @@ def remove_created(paths: list[Path]) -> None:
 
 
 def temporary_path(root: Path) -> Path:
-    folder = root.resolve() / "comfy_utility_nodes" / "tmp"
+    root_resolved = _normalize(root.resolve())
+    folder = root_resolved / "comfy_utility_nodes" / "tmp"
     folder.mkdir(parents=True, exist_ok=True)
-    if not _is_within(root.resolve(), folder):
+    # Resolve after create so a symlinked comfy_utility_nodes directory is visible.
+    resolved = _normalize(folder.resolve())
+    if not _is_within(root_resolved, resolved):
+        try:
+            resolved.rmdir()
+        except OSError:
+            pass
         raise PathSafetyError("temporary folder escapes the output directory")
-    return folder / f"{os.getpid()}-{uuid.uuid4().hex}.partial"
+    return resolved / f"{os.getpid()}-{uuid.uuid4().hex}.partial"
 
 
 @contextmanager
@@ -200,11 +213,40 @@ def _commit_exclusive(temporary: Path, destination: Path, relative: str) -> None
 
 
 def _fsync(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY)
+    # Windows rejects os.fsync on a handle opened read-only (EBADF, errno 9).
+    flags = os.O_RDWR
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    descriptor = os.open(path, flags)
     try:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def is_sharing_error(exc: BaseException) -> bool:
+    """True for Windows sharing violations and other transient permission errors."""
+    if not isinstance(exc, OSError):
+        return False
+    winerror = getattr(exc, "winerror", None)
+    # 5 access denied, 32 sharing violation, 33 lock violation.
+    if winerror in {5, 32, 33}:
+        return True
+    return isinstance(exc, PermissionError) or exc.errno in {1, 13, 16}
+
+
+def retry_transient_io(action, *, attempts: int = 40, delay: float = 0.01):
+    """Retry `action` when the OS reports a sharing or permission clash."""
+    last: OSError | None = None
+    for _ in range(attempts):
+        try:
+            return action()
+        except OSError as exc:
+            if not is_sharing_error(exc):
+                raise
+            last = exc
+            time.sleep(delay)
+    raise UtilityNodeError("the file was busy; try again") from last
 
 
 def _lock_is_stale(lock_dir: Path, stale_after: float) -> bool:
@@ -215,9 +257,60 @@ def _lock_is_stale(lock_dir: Path, stale_after: float) -> bool:
     return age > stale_after
 
 
-def _is_within(root: Path, candidate: Path) -> bool:
+def _anchor(path: Path, root_resolved: Path) -> Path:
+    def attempt() -> Path:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return _lexical_inside(path, root_resolved)
+        try:
+            link = path.is_symlink()
+        except FileNotFoundError:
+            return _lexical_inside(path, root_resolved)
+        if stat.S_ISLNK(info.st_mode) or link or stat.S_ISDIR(info.st_mode):
+            return _resolved_inside(path, root_resolved)
+        # Regular file, including one another thread is replacing. Do not
+        # resolve() it: that opens the file and the containment check then
+        # compares two different Windows path spellings.
+        return _lexical_inside(path, root_resolved)
+
+    return retry_transient_io(attempt)
+
+
+def _lexical_inside(path: Path, root_resolved: Path) -> Path:
+    if not _is_within(root_resolved, path):
+        raise PathSafetyError("path escapes the output directory")
+    return path
+
+
+def _resolved_inside(path: Path, root_resolved: Path) -> Path:
     try:
-        candidate.relative_to(root)
+        resolved = path.resolve()
+    except FileNotFoundError:
+        return _lexical_inside(path, root_resolved)
+    resolved = _normalize(resolved)
+    if not _is_within(root_resolved, resolved):
+        raise PathSafetyError("path escapes the output directory")
+    return resolved
+
+
+def _normalize(path: Path) -> Path:
+    """One spelling for containment checks, including Windows ``\\\\?\\`` paths."""
+    text = os.path.abspath(os.fspath(path))
+    if os.name == "nt":
+        if text.startswith("\\\\?\\UNC\\"):
+            text = "\\\\" + text[len("\\\\?\\UNC\\") :]
+        elif text.startswith("\\\\?\\"):
+            text = text[4:]
+        text = os.path.normcase(text)
+    return Path(text)
+
+
+def _is_within(root: Path, candidate: Path) -> bool:
+    root_text = os.fspath(_normalize(root))
+    candidate_text = os.fspath(_normalize(candidate))
+    try:
+        Path(candidate_text).relative_to(root_text)
     except ValueError:
         return False
     return True

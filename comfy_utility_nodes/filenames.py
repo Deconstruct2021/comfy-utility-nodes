@@ -18,7 +18,11 @@ MAX_COMPONENT = 120
 MAX_RELATIVE = 180
 
 # Device names are reserved on Windows with or without an extension.
-_RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re.IGNORECASE)
+# Superscript ¹²³ are included because Windows maps them onto 123.
+_RESERVED = re.compile(
+    r"^(CON|PRN|AUX|NUL|COM(?:[1-9]|[¹²³])|LPT(?:[1-9]|[¹²³]))(\..*)?$",
+    re.IGNORECASE,
+)
 _TOKEN = re.compile(
     r"\{\{|\}\}|\{([A-Za-z_][A-Za-z0-9_]*)(?::([0-9]{1,2}))?\}|[{}]"
 )
@@ -145,6 +149,7 @@ def ensure_extension(relative: str, extension: str) -> str:
         result = relative
     else:
         result = f"{relative}.{ext}"
+    # The extension can be what makes the basename reserved (COM1.png).
     return _guard_reserved_name(result)
 
 

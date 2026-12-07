@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from pathlib import Path
 
 from comfy_utility_nodes.errors import UtilityNodeError
-from comfy_utility_nodes.files import directory_lock, resolve_under
+from comfy_utility_nodes.files import directory_lock, resolve_under, retry_transient_io
 from comfy_utility_nodes.filenames import reject_unsafe_fragment, safe_relative_path, sanitize_component
 
 
@@ -70,10 +71,17 @@ def allocate_counter(
 
 
 def _read_value(path: Path) -> int | None:
-    if not path.exists():
+    def load() -> str | None:
+        try:
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+
+    text = retry_transient_io(load)
+    if text is None:
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise CounterError("counter file is not valid JSON; reset it or choose a new name") from exc
     if not isinstance(data, dict) or "value" not in data:
@@ -86,9 +94,19 @@ def _read_value(path: Path) -> int | None:
 
 def _write_value(path: Path, value: int) -> None:
     payload = json.dumps({"version": 1, "value": value}, indent=2) + "\n"
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.partial")
-    temporary.write_text(payload, encoding="utf-8", newline="\n")
-    os.replace(temporary, path)
+
+    def attempt() -> None:
+        # Unique name: threads share a pid, and a failed replace must not reuse
+        # a partial another attempt still has open.
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.partial")
+        try:
+            temporary.write_text(payload, encoding="utf-8", newline="\n")
+            os.replace(temporary, path)
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise
+
+    retry_transient_io(attempt)
 
 
 def _pad(value: int, padding: int) -> str:

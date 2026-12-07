@@ -18,7 +18,7 @@ The pack is not published to the Registry yet. In Manager, use **Install via Git
 https://github.com/Deconstruct2021/comfy-utility-nodes
 ```
 
-After a Registry publish, Manager can also find it as **Utility Nodes**. Before that publish, set `PublisherId` in `pyproject.toml` to the id you create at the [Comfy Registry](https://registry.comfy.org/).
+After a Registry publish, Manager can also find it as **Utility Nodes**. Before that publish, confirm `PublisherId` in `pyproject.toml` (it is already `deconstruct`) matches the publisher id on the [Comfy Registry](https://registry.comfy.org/).
 
 ### Git
 
@@ -158,7 +158,7 @@ JSON:
 
 The timestamp is local time with a numeric UTC offset, from the same clock as `{date}` and `{time}`. The text file is one field per line; line breaks inside a prompt are escaped. JSON keeps real line breaks.
 
-Turn on **append csv** to add a row to `comfy_utility_nodes/renders.csv`. The header is written once. A file that already has a different header is left unchanged. The log is appended under a short lock so two saves do not tear a row.
+Turn on **append csv** to add a row to `comfy_utility_nodes/renders.csv`. The header is written once. A file that already has a different header is left unchanged. The log is appended under a short lock so two saves do not tear a row. A cell that starts with `=`, `+`, `-`, or `@` is prefixed with `'` so a spreadsheet does not treat it as a formula.
 
 The sidecar does not read the graph. Wire the seed, steps, cfg, sampler, and model yourself. An existing `.json` is not replaced unless you choose `unique_suffix` (`shot_0001_2.json`).
 
